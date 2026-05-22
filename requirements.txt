@@ -1,0 +1,165 @@
+"""
+Model Training Pipeline
+
+Train and compare multiple classifiers on Turkish text data.
+"""
+
+import pandas as pd
+import numpy as np
+import joblib
+import os
+from sklearn.model_selection import train_test_split, cross_val_score
+from sklearn.linear_model import LogisticRegression
+from sklearn.svm import LinearSVC
+from sklearn.naive_bayes import MultinomialNB
+from sklearn.ensemble import RandomForestClassifier
+from sklearn.pipeline import Pipeline
+from typing import Dict, Any
+
+from .preprocessing import TurkishTextPreprocessor
+from .feature_engineering import TurkishFeatureExtractor
+from .evaluate import evaluate_model, generate_report
+
+
+# Model registry
+MODELS = {
+    'logistic_regression': LogisticRegression(
+        max_iter=1000, C=1.0, random_state=42
+    ),
+    'linear_svm': LinearSVC(
+        max_iter=2000, C=1.0, random_state=42
+    ),
+    'multinomial_nb': MultinomialNB(alpha=0.1),
+    'random_forest': RandomForestClassifier(
+        n_estimators=200, max_depth=50, random_state=42, n_jobs=-1
+    ),
+}
+
+
+def load_and_preprocess(
+    filepath: str,
+    text_col: str = 'text',
+    label_col: str = 'category',
+    test_size: float = 0.2,
+) -> Dict[str, Any]:
+    """
+    Load dataset and apply preprocessing pipeline.
+
+    Args:
+        filepath: Path to CSV data file.
+        text_col: Column name for text data.
+        label_col: Column name for labels.
+        test_size: Fraction for test split.
+
+    Returns:
+        Dictionary with train/test splits and metadata.
+    """
+    df = pd.read_csv(filepath)
+    print(f'Loaded {len(df)} samples with {df[label_col].nunique()} categories')
+    print(f'Category distribution:\n{df[label_col].value_counts()}')
+
+    preprocessor = TurkishTextPreprocessor()
+    df['clean_text'] = preprocessor.transform_batch(df[text_col].tolist())
+
+    # Remove empty texts after preprocessing
+    df = df[df['clean_text'].str.len() > 0].reset_index(drop=True)
+
+    X_train, X_test, y_train, y_test = train_test_split(
+        df['clean_text'], df[label_col],
+        test_size=test_size, random_state=42, stratify=df[label_col]
+    )
+
+    return {
+        'X_train': X_train, 'X_test': X_test,
+        'y_train': y_train, 'y_test': y_test,
+        'preprocessor': preprocessor,
+        'dataframe': df,
+    }
+
+
+def train_pipeline(
+    filepath: str,
+    models: Dict = None,
+    save_dir: str = 'models',
+) -> Dict[str, Any]:
+    """
+    Full training pipeline: preprocess, vectorize, train, evaluate.
+
+    Args:
+        filepath: Path to CSV data file.
+        models: Dictionary of model name -> estimator. Uses defaults if None.
+        save_dir: Directory to save trained models.
+
+    Returns:
+        Dictionary with results, best model, and all metrics.
+    """
+    if models is None:
+        models = MODELS
+
+    # Load and preprocess
+    data = load_and_preprocess(filepath)
+    X_train, X_test = data['X_train'], data['X_test']
+    y_train, y_test = data['y_train'], data['y_test']
+
+    # Feature extraction
+    extractor = TurkishFeatureExtractor(max_features=5000, ngram_range=(1, 2))
+    X_train_vec = extractor.fit_transform(X_train)
+    X_test_vec = extractor.transform(X_test)
+
+    print(f'\nFeature matrix shape: {X_train_vec.shape}')
+
+    # Train and evaluate each model
+    results = {}
+    for name, model in models.items():
+        print(f'\nTraining {name}...')
+
+        # Cross-validation on training set
+        cv_scores = cross_val_score(model, X_train_vec, y_train, cv=5, scoring='f1_macro')
+        print(f'  CV F1 (macro): {cv_scores.mean():.4f} (+/- {cv_scores.std():.4f})')
+
+        # Fit on full training set
+        model.fit(X_train_vec, y_train)
+
+        # Evaluate on test set
+        y_pred = model.predict(X_test_vec)
+        metrics = evaluate_model(y_test, y_pred)
+
+        results[name] = {
+            'model': model,
+            'cv_f1_mean': cv_scores.mean(),
+            'cv_f1_std': cv_scores.std(),
+            'test_metrics': metrics,
+        }
+
+        print(f'  Test Accuracy: {metrics["accuracy"]:.4f}')
+        print(f'  Test F1 (macro): {metrics["f1_macro"]:.4f}')
+
+    # Find best model
+    best_name = max(results, key=lambda k: results[k]['test_metrics']['f1_macro'])
+    best_model = results[best_name]['model']
+
+    print(f'\nBest model: {best_name}')
+
+    # Save best model and extractor
+    os.makedirs(save_dir, exist_ok=True)
+    joblib.dump(best_model, os.path.join(save_dir, 'best_model.pkl'))
+    joblib.dump(extractor, os.path.join(save_dir, 'feature_extractor.pkl'))
+
+    # Generate report
+    y_pred_best = best_model.predict(X_test_vec)
+    report = generate_report(y_test, y_pred_best)
+
+    return {
+        'results': results,
+        'best_model_name': best_name,
+        'best_model': best_model,
+        'extractor': extractor,
+        'classification_report': report,
+    }
+
+
+if __name__ == '__main__':
+    import sys
+    filepath = sys.argv[1] if len(sys.argv) > 1 else 'data/turkish_news.csv'
+    results = train_pipeline(filepath)
+    print('\n' + results['classification_report'])

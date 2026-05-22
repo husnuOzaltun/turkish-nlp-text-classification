@@ -1,0 +1,101 @@
+"""
+Feature Engineering Module
+
+TF-IDF vectorization and feature extraction for Turkish text classification.
+"""
+
+import numpy as np
+import pandas as pd
+from sklearn.feature_extraction.text import TfidfVectorizer
+from typing import Tuple, Optional
+
+
+class TurkishFeatureExtractor:
+    """
+    TF-IDF feature extraction with Turkish-aware settings.
+
+    Usage:
+        extractor = TurkishFeatureExtractor(max_features=5000)
+        X_train_vec = extractor.fit_transform(X_train)
+        X_test_vec = extractor.transform(X_test)
+    """
+
+    def __init__(
+        self,
+        max_features: int = 5000,
+        ngram_range: Tuple[int, int] = (1, 2),
+        min_df: int = 2,
+        max_df: float = 0.95,
+        sublinear_tf: bool = True,
+    ):
+        self.vectorizer = TfidfVectorizer(
+            max_features=max_features,
+            ngram_range=ngram_range,
+            min_df=min_df,
+            max_df=max_df,
+            sublinear_tf=sublinear_tf,
+            analyzer='word',
+        )
+
+    def fit_transform(self, texts: pd.Series) -> np.ndarray:
+        """Fit vectorizer and transform training texts."""
+        return self.vectorizer.fit_transform(texts)
+
+    def transform(self, texts: pd.Series) -> np.ndarray:
+        """Transform new texts using fitted vectorizer."""
+        return self.vectorizer.transform(texts)
+
+    def get_feature_names(self):
+        """Return feature names from the vectorizer."""
+        return self.vectorizer.get_feature_names_out()
+
+    def get_top_features_per_class(
+        self, X, y, n_top: int = 10
+    ) -> dict:
+        """
+        Extract top TF-IDF features for each class label.
+
+        Args:
+            X: TF-IDF matrix (sparse).
+            y: Class labels.
+            n_top: Number of top features to return per class.
+
+        Returns:
+            Dictionary mapping class labels to top feature lists.
+        """
+        feature_names = self.get_feature_names()
+        top_features = {}
+
+        for label in sorted(y.unique()):
+            mask = y == label
+            class_tfidf = X[mask].mean(axis=0).A1
+            top_indices = class_tfidf.argsort()[-n_top:][::-1]
+            top_features[label] = [
+                (feature_names[i], round(class_tfidf[i], 4))
+                for i in top_indices
+            ]
+
+        return top_features
+
+
+def add_text_statistics(df: pd.DataFrame, text_col: str = 'text') -> pd.DataFrame:
+    """
+    Add basic text statistics as additional features.
+
+    Args:
+        df: DataFrame with text column.
+        text_col: Name of the text column.
+
+    Returns:
+        DataFrame with added statistical columns.
+    """
+    df = df.copy()
+    df['word_count'] = df[text_col].apply(lambda x: len(str(x).split()))
+    df['char_count'] = df[text_col].apply(lambda x: len(str(x)))
+    df['avg_word_length'] = df[text_col].apply(
+        lambda x: np.mean([len(w) for w in str(x).split()]) if str(x).split() else 0
+    )
+    df['unique_word_ratio'] = df[text_col].apply(
+        lambda x: len(set(str(x).split())) / max(len(str(x).split()), 1)
+    )
+    return df
